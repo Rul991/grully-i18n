@@ -1,9 +1,87 @@
 import type { MiddlewareFn } from "grammy"
-import type { GrullyI18nContext, GrullyI18nFlavor, GrullyI18nInitOptions, GrullyI18nLocalesDict, GrullyI18nOptions, GrullyI18nSessionData, GrullyI18nVars, GrullyMiddleware } from "./types"
+import { Api } from "grammy"
+import type {
+    GrullyI18nApiFlavor,
+    GrullyI18nContext,
+    GrullyI18nFlavor,
+    GrullyI18nInitOptions,
+    GrullyI18nLocalesDict,
+    GrullyI18nLocalesInfo,
+    GrullyI18nOptions,
+    GrullyI18nSessionData,
+    GrullyI18nVars,
+    GrullyMiddleware
+} from "./types"
 import { readdirSync } from "node:fs"
 import path, { join } from "node:path"
 
-const LANGUAGE_NAME_LENGTH = 2
+type GrullyI18nInternal = {
+    info: GrullyI18nLocalesInfo
+    translate: (lang: string, key: string, vars?: GrullyI18nVars) => string
+}
+
+const API_INSTANCE = Symbol.for('@grully/i18n/api-instance')
+const API_PATCHED = Symbol.for('@grully/i18n/api-patched')
+
+let fallbackInstance: GrullyI18nInternal | undefined
+
+const resolveApiInstance = (api: unknown): GrullyI18nInternal | undefined => {
+    if (api && typeof api === 'object') {
+        const instance = (api as Record<PropertyKey, unknown>)[API_INSTANCE]
+        if (instance) return instance as GrullyI18nInternal
+    }
+    return fallbackInstance
+}
+
+const patchApiPrototype = (prototype: object | null) => {
+    if (!prototype || Object.prototype.hasOwnProperty.call(prototype, API_PATCHED)) return
+
+    Object.defineProperty(prototype, API_PATCHED, {
+        value: true
+    })
+
+    Object.defineProperty(prototype, 't', {
+        configurable: true,
+        writable: true,
+        value: function (
+            this: unknown,
+            key: string,
+            vars?: GrullyI18nVars,
+            lang?: string
+        ) {
+            const instance = resolveApiInstance(this)
+            if (!instance) {
+                throw new Error('[grully] i18n is not initialized')
+            }
+
+            return instance.translate(
+                lang ?? instance.info.defaultLocale,
+                key,
+                vars
+            )
+        }
+    })
+
+    Object.defineProperty(prototype, 'i18n', {
+        configurable: true,
+        enumerable: false,
+        get(this: unknown) {
+            const instance = resolveApiInstance(this)
+            if (!instance) {
+                throw new Error('[grully] i18n is not initialized')
+            }
+            return instance.info
+        }
+    })
+}
+
+const bindApiToInstance = (api: object, instance: GrullyI18nInternal) => {
+    patchApiPrototype(Object.getPrototypeOf(api))
+    Object.defineProperty(api, API_INSTANCE, {
+        configurable: true,
+        value: instance
+    })
+}
 
 /** Factory function that creates the i18n middleware */
 export const i18n = <C extends GrullyI18nContext>(
@@ -15,11 +93,12 @@ export const i18n = <C extends GrullyI18nContext>(
         plugin,
         needCache = true,
         isDebug = false,
-        separator = '/'
+        separator = '/',
+        onError
     } = options
 
     const {
-        init = () => {},
+        init = () => { },
         render,
         compile,
         extension
@@ -32,65 +111,67 @@ export const i18n = <C extends GrullyI18nContext>(
         needCache,
         rootFolder: folder
     }
-    const availableLanguages: string[] = []
-
     init(compileOptions)
 
-    if (needCache) {
-        const langs = readdirSync(
-            folder,
+    const availableLanguages: string[] = readdirSync(
+        folder,
+        {
+            withFileTypes: true
+        }
+    )
+        .filter(v => v.isDirectory())
+        .map(v => v.name)
+    const knownLocales = new Set(availableLanguages)
+
+    const skipExtension = (skipPathLength: number, fullPath: string) => {
+        const startIdx = skipPathLength + 1
+        const trimmed = fullPath.slice(startIdx)
+        const lastDot = trimmed.lastIndexOf('.')
+        const key = lastDot !== -1 ? trimmed.slice(0, lastDot) : trimmed
+
+        return key.replaceAll(path.sep, separator)
+    }
+
+    for (const lang of availableLanguages) {
+        const langFolderPath = join(folder, lang)
+
+        const skipPath = join(folder, lang)
+        const skipPathLength = skipPath.length
+
+        const fullPaths = readdirSync(
+            langFolderPath,
             {
-                withFileTypes: true
+                withFileTypes: true,
+                recursive: true
             }
         )
-            .filter(v => v.isDirectory())
+            .filter(v => v.isFile() && v.name.endsWith(endFilename))
+            .map(v => {
+                return join(v.parentPath, v.name)
+            })
 
-        const skipExtension = (skipPathLength: number, fullPath: string) => {
-            const startIdx = skipPathLength + 1
-            const trimmed = fullPath.slice(startIdx)
-            const lastDot = trimmed.lastIndexOf('.')
-            const key = lastDot !== -1 ? trimmed.slice(0, lastDot) : trimmed
-
-            return key.replaceAll(path.sep, separator)
-        }
-
-        for (const dir of langs) {
-            const lang = dir.name
-            const langFolderPath = join(dir.parentPath, lang)
-
-            const skipPath = join(folder, lang)
-            const skipPathLength = skipPath.length
-
-            const fullPaths = readdirSync(
-                langFolderPath,
-                {
-                    withFileTypes: true,
-                    recursive: true
-                }
+        for (const fullPath of fullPaths) {
+            const key = skipExtension(
+                skipPathLength,
+                fullPath
             )
-                .filter(v => v.isFile() && v.name.endsWith(endFilename))
-                .map(v => {
-                    const path = join(v.parentPath, v.name)
-                    return path
-                })
 
-            for (const fullPath of fullPaths) {
-                const key = skipExtension(
-                    skipPathLength,
-                    fullPath
-                )
+            if (!locales[key]) locales[key] = {}
 
-                if (!locales[key]) locales[key] = {}
-
+            if (needCache) {
                 locales[key][lang] = compile({
                     ...compileOptions,
                     path: fullPath,
                     key
                 })
             }
-
-            if(lang.length == LANGUAGE_NAME_LENGTH) {
-                availableLanguages.push(lang)
+            else {
+                locales[key][lang] = vars => render({
+                    ...compileOptions,
+                    vars,
+                    path: fullPath,
+                    key
+                })
             }
         }
     }
@@ -107,44 +188,78 @@ export const i18n = <C extends GrullyI18nContext>(
         key
     }: GetTextOptions) => {
         const dummyText = `{{ ${key} }}`
+        const renderFromDisk = (targetLang: string) => render({
+            ...compileOptions,
+            vars,
+            path: join(folder, targetLang, key.replaceAll(separator, path.sep)) + endFilename,
+            key
+        })
+        const renderCached = (targetLang: string) => {
+            const compileFunction = locales[key]?.[targetLang]
+            return compileFunction ? compileFunction(vars) : undefined
+        }
+        const tryRender = (targetLang: string): string | undefined => {
+            return needCache
+                ? renderCached(targetLang)
+                : renderFromDisk(targetLang)
+        }
 
         try {
-            if (needCache) {
-                const compileFunction = locales[key]?.[lang] ??
-                    locales[key]?.[defaultLocale]
-                if (!compileFunction) return dummyText
+            try {
+                const result = tryRender(lang)
+                if (result !== undefined) return result
+            }
+            catch (e) {
+                if (lang === defaultLocale) throw e
 
-                return compileFunction(vars)
+                const fallback = tryRender(defaultLocale)
+                if (fallback !== undefined) return fallback
+                throw e
             }
 
-            else {
-                const fullPath = join(folder, lang, key)
-                    .replaceAll(separator, path.sep) + endFilename
-                return render({
-                    ...compileOptions,
-                    vars,
-                    path: fullPath,
-                    key
-                })
+            if (lang !== defaultLocale) {
+                const fallback = tryRender(defaultLocale)
+                if (fallback !== undefined) return fallback
             }
+
+            return dummyText
         }
         catch (e) {
-            if (isDebug) {
+            if (onError) {
+                onError(e, { key, lang })
+            }
+            else if (isDebug) {
                 console.error('[grully] ctx.t', e)
             }
             return dummyText
         }
     }
 
-    const i18n: GrullyMiddleware<C>['i18n'] = {
+    const staticInfo: GrullyI18nLocalesInfo = {
         locales,
-        availableLanguages
+        availableLanguages,
+        defaultLocale
     }
 
+    const internal: GrullyI18nInternal = {
+        info: staticInfo,
+        translate: (lang, key, vars) => getText({
+            key,
+            vars: vars ?? {},
+            lang
+        })
+    }
+    fallbackInstance = internal
+    patchApiPrototype(Api.prototype)
+
     const middlewareFn: MiddlewareFn<C> = async (ctx, next) => {
-        const defaultLanguageCode = ctx.from?.language_code ?? defaultLocale
+        bindApiToInstance(ctx.api, internal)
+
         const session = (ctx as { session?: GrullyI18nSessionData }).session
-        const languageCode = session?.languageCode ?? defaultLanguageCode
+        let languageCode = [session?.languageCode, ctx.from?.language_code]
+            .find(lang => {
+                return !!lang && knownLocales.has(lang)
+            }) ?? defaultLocale
 
         ctx.t = (key, vars = {}) => {
             return getText({
@@ -154,19 +269,39 @@ export const i18n = <C extends GrullyI18nContext>(
             })
         }
 
-        ctx.i18n = {
-            ...ctx.i18n,
-            ...i18n,
-            languageCode
+        const ctxI18n: GrullyI18nFlavor['i18n'] = {
+            ...staticInfo,
+            languageCode,
+            setLanguage: lang => {
+                const nextLanguage = knownLocales.has(lang) ? lang : defaultLocale
+                const currentSession = (ctx as { session?: GrullyI18nSessionData }).session
+
+                if (currentSession) {
+                    currentSession.languageCode = nextLanguage
+                }
+
+                languageCode = nextLanguage
+                ctx.i18n.languageCode = nextLanguage
+
+                return nextLanguage
+            }
         }
 
+        ctx.i18n = {
+            ...ctx.i18n,
+            ...ctxI18n
+        }
 
         await next()
     }
 
     const middlewareObj: GrullyMiddleware<C> = {
         middleware: () => middlewareFn,
-        i18n
+        i18n: staticInfo,
+        bindApi: api => {
+            bindApiToInstance(api, internal)
+            return api as GrullyI18nApiFlavor<typeof api>
+        }
     }
 
     return middlewareObj

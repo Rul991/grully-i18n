@@ -1,4 +1,4 @@
-import type { Context, MiddlewareObj } from "grammy"
+import type { Api, Context, MiddlewareObj } from "grammy"
 
 /** Variables passed to a translation function */
 export type GrullyI18nVars = Record<string, any>
@@ -30,22 +30,57 @@ export type GrullyI18nRenderOptions = GrullyI18nCompileOptions & {
 export type GrullyI18nInitOptions = Omit<GrullyI18nCompileOptions, 'path' | 'key'>
 
 export type GrullyI18nTranslateFunction = (key: string, vars?: GrullyI18nVars) => string
+export type GrullyI18nApiTranslateFunction = (key: string, vars?: GrullyI18nVars, lang?: string) => string
+export type GrullyI18nSetLanguageFunction = (lang: string) => string
 export type GrullyI18nCompileFunction = (vars?: GrullyI18nVars) => string
 
-export type GrullyI18nFlavor = {
+/** Static i18n information shared by middleware, context and API instances */
+export type GrullyI18nLocalesInfo = {
+    /** Dictionary of all loaded locales */
+    locales: GrullyI18nLocalesDict
+    /**
+     * Available languages (e.g. `["en", "ru", "es"]`)
+     */
+    availableLanguages: string[]
+    /**
+     * Fallback language code
+     */
+    defaultLocale: string
+}
+
+/**
+ * API flavor that adds i18n helpers to a grammY `Api` type.
+ * Use it as the second generic argument of `Bot`:
+ * ```ts
+ * type MyApi = GrullyI18nApiFlavor<Api>
+ * const bot = new Bot<MyContext, MyApi>(token)
+ * ```
+ */
+export type GrullyI18nApiFlavor<A extends Api = Api> = A & {
+    /**
+     * Translates a template key.
+     * Uses `lang` (or the default locale when omitted) and falls back to the default locale.
+     */
+    t: GrullyI18nApiTranslateFunction
+    /** Static i18n information (locales, available languages and default locale) */
+    readonly i18n: GrullyI18nLocalesInfo
+}
+
+export type GrullyI18nFlavor<C extends Context = Context> = C & {
     /** Translation function attached to the context */
     t: GrullyI18nTranslateFunction
-    i18n: {
-        /** Dictionary of all loaded locales */
-        locales: GrullyI18nLocalesDict
-        /**
-         * Available languages (e.g. `["en", "ru", "es"]`)
-         */
-        availableLanguages: string[]
+    /** Typed API instance with i18n helpers */
+    api: GrullyI18nApiFlavor<C['api']>
+    i18n: GrullyI18nLocalesInfo & {
         /**
          * Current language code
          */
         languageCode: string
+        /**
+         * Changes the language for the current context (and updates session if available)
+         * @returns Applied language code (falls back to `defaultLocale` for unknown locales)
+         */
+        setLanguage: GrullyI18nSetLanguageFunction
     }
 }
 
@@ -54,7 +89,7 @@ export type GrullyI18nSessionData = {
     languageCode: string
 }
 /** Extended grammy context with i18n capabilities */
-export type GrullyI18nContext = Context & GrullyI18nFlavor
+export type GrullyI18nContext = GrullyI18nFlavor<Context>
 
 export type GrullyI18nOptions = {
     /**
@@ -90,6 +125,11 @@ export type GrullyI18nOptions = {
      * @default '/'
      */
     separator?: string
+    /** 
+     * Error hook
+     * @default if(isDebug) console.error(...)
+     */
+    onError?: (error: unknown, info: { key: string; lang: string }) => void
 }
 
 /**
@@ -111,6 +151,11 @@ export type GrullyI18nPlugin = {
 }
 
 export type GrullyMiddleware<C extends GrullyI18nContext> = MiddlewareObj<C> & {
-    /** Dictionary of all loaded locales */
-    i18n: Omit<GrullyI18nFlavor['i18n'], 'languageCode'>
+    /** Static i18n information */
+    i18n: GrullyI18nLocalesInfo
+    /**
+     * Binds this i18n instance to a grammY `Api` instance.
+     * Useful when several bots with different i18n configurations share one process.
+     */
+    bindApi: <A extends Api>(api: A) => GrullyI18nApiFlavor<A>
 }

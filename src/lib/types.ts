@@ -91,6 +91,19 @@ export type GrullyI18nSessionData = {
 /** Extended grammy context with i18n capabilities */
 export type GrullyI18nContext = GrullyI18nFlavor<Context>
 
+export type GrullyI18nErrorPhase = 'init' | 'scan' | 'compile' | 'render' | 'missing'
+
+export type GrullyI18nErrorInfo = {
+    /** Translation key, or an empty string for initialization/scan errors */
+    key: string
+    /** Language code, or an empty string for initialization/scan errors */
+    lang: string
+    /** Where the error happened */
+    phase: GrullyI18nErrorPhase
+    /** Related file path when available */
+    file?: string
+}
+
 export type GrullyI18nOptions = {
     /**
      * Root folder containing locale subdirectories
@@ -125,11 +138,12 @@ export type GrullyI18nOptions = {
      * @default '/'
      */
     separator?: string
-    /** 
-     * Error hook
+    /**
+     * Error hook. Receives initialization, scan, compile, render, and missing-translation errors.
+     * Errors are reported here instead of crashing the middleware or translation call.
      * @default if(isDebug) console.error(...)
      */
-    onError?: (error: unknown, info: { key: string; lang: string }) => void
+    onError?: (error: unknown, info: GrullyI18nErrorInfo) => void
 }
 
 /**

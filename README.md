@@ -6,7 +6,7 @@ A file-based i18n plugin for [grammY](https://grammy.dev/) Telegram bots. Each t
 - **Pluggable renderer.** Official plugins cover Pug, Nunjucks, and RMU. A custom plugin only needs `extension`, `compile`, and `render`, plus an optional `init`.
 - **Optional precompilation cache.** `needCache` defaults to `true`. With `needCache: false`, templates render from disk on each call, which is useful while editing translations in development.
 - **Locale selection and fallback.** The middleware picks the first known locale from `ctx.session.languageCode`, then `ctx.from.language_code`, then `defaultLocale`. Missing keys, compile errors, and render failures fall back to `defaultLocale`, then to the `{{ key }}` placeholder.
-- **Startup-safe cache.** A broken template does not stop the middleware from initializing in cache mode. Its compile error is kept and handled during `ctx.t()`/fallback when that key is used.
+- **Errors go to `onError`.** Initialization, folder scan, compile, render, and missing-translation errors are passed to `onError(error, { key, lang, phase, file? })` instead of crashing the app. This includes cache-mode compile errors.
 - **Language switching and API helpers.** `ctx.i18n.setLanguage(lang)` updates the current context and session. `ctx.api.t()` and `bot.api.t()` render templates directly through grammY's `Api`.
 - **Explicit TypeScript flavors.** `GrullyI18nFlavor` types `ctx.t` and `ctx.i18n`; `GrullyI18nApiFlavor` types `ctx.api` and `bot.api`, following the `@grammyjs/files` pattern.
 
@@ -108,7 +108,7 @@ bot.api.config.use((prev, method, payload, abort) => {
 | `needCache` | `true` | Compile templates at startup; `false` renders from disk on every call |
 | `isDebug` | `false` | Log render errors to the console when `onError` is not set |
 | `separator` | `"/"` | Separator used in keys, e.g. `start/start` or `start.start` |
-| `onError` | none | `(error, { key, lang }) => void` hook for render errors |
+| `onError` | none | `(error, { key, lang, phase, file? }) => void` hook for init, scan, compile, render, and missing-translation errors |
 
 ## Context and API
 

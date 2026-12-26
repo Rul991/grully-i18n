@@ -3,6 +3,7 @@ import { Api } from "grammy"
 import type {
     GrullyI18nApiFlavor,
     GrullyI18nContext,
+    GrullyI18nErrorInfo,
     GrullyI18nFlavor,
     GrullyI18nInitOptions,
     GrullyI18nLocalesDict,
@@ -12,7 +13,7 @@ import type {
     GrullyI18nVars,
     GrullyMiddleware
 } from "./types"
-import { readdirSync } from "node:fs"
+import { existsSync, readdirSync } from "node:fs"
 import path, { join } from "node:path"
 
 type GrullyI18nInternal = {
@@ -104,23 +105,70 @@ export const i18n = <C extends GrullyI18nContext>(
         extension
     } = plugin
 
+    const reportError = (error: unknown, info: GrullyI18nErrorInfo) => {
+        if (onError) {
+            try {
+                onError(error, info)
+            }
+            catch (onErrorError) {
+                if (isDebug) {
+                    console.error('[grully] onError hook threw', onErrorError)
+                }
+            }
+        }
+        else if (isDebug) {
+            console.error('[grully] ctx.t', error)
+        }
+    }
+
+    const createMissingError = (key: string, lang: string) => {
+        return Object.assign(
+            new Error(`Translation not found for key "${key}" (${lang})`),
+            { code: 'translation-not-found' }
+        )
+    }
+
     const endFilename = '.' + extension
     const locales: GrullyI18nLocalesDict = {}
+    const rawLocales: GrullyI18nLocalesDict = {}
+    const failedCompileKeys = new Set<string>()
     const compileOptions: GrullyI18nInitOptions = {
         isDebug,
         needCache,
         rootFolder: folder
     }
-    init(compileOptions)
 
-    const availableLanguages: string[] = readdirSync(
-        folder,
-        {
-            withFileTypes: true
-        }
-    )
-        .filter(v => v.isDirectory())
-        .map(v => v.name)
+    try {
+        init(compileOptions)
+    }
+    catch (error) {
+        reportError(error, {
+            key: '',
+            lang: '',
+            phase: 'init',
+            file: folder
+        })
+    }
+
+    let availableLanguages: string[] = []
+    try {
+        availableLanguages = readdirSync(
+            folder,
+            {
+                withFileTypes: true
+            }
+        )
+            .filter(v => v.isDirectory())
+            .map(v => v.name)
+    }
+    catch (error) {
+        reportError(error, {
+            key: '',
+            lang: '',
+            phase: 'scan',
+            file: folder
+        })
+    }
     const knownLocales = new Set(availableLanguages)
 
     const skipExtension = (skipPathLength: number, fullPath: string) => {
@@ -134,21 +182,31 @@ export const i18n = <C extends GrullyI18nContext>(
 
     for (const lang of availableLanguages) {
         const langFolderPath = join(folder, lang)
+        const skipPathLength = langFolderPath.length
 
-        const skipPath = join(folder, lang)
-        const skipPathLength = skipPath.length
-
-        const fullPaths = readdirSync(
-            langFolderPath,
-            {
-                withFileTypes: true,
-                recursive: true
-            }
-        )
-            .filter(v => v.isFile() && v.name.endsWith(endFilename))
-            .map(v => {
-                return join(v.parentPath, v.name)
+        let fullPaths: string[] = []
+        try {
+            fullPaths = readdirSync(
+                langFolderPath,
+                {
+                    withFileTypes: true,
+                    recursive: true
+                }
+            )
+                .filter(v => v.isFile() && v.name.endsWith(endFilename))
+                .map(v => {
+                    return join(v.parentPath, v.name)
+                })
+        }
+        catch (error) {
+            reportError(error, {
+                key: '',
+                lang,
+                phase: 'scan',
+                file: langFolderPath
             })
+            continue
+        }
 
         for (const fullPath of fullPaths) {
             const key = skipExtension(
@@ -156,29 +214,72 @@ export const i18n = <C extends GrullyI18nContext>(
                 fullPath
             )
 
-            if (!locales[key]) locales[key] = {}
-
             if (needCache) {
                 try {
-                    locales[key][lang] = compile({
+                    const compileFunction = compile({
                         ...compileOptions,
                         path: fullPath,
                         key
                     })
+                    if (!rawLocales[key]) rawLocales[key] = {}
+                    rawLocales[key][lang] = compileFunction
+                    if (!locales[key]) locales[key] = {}
+                    locales[key][lang] = vars => {
+                        try {
+                            return compileFunction(vars ?? {})
+                        }
+                        catch (error) {
+                            reportError(error, {
+                                key,
+                                lang,
+                                phase: 'render',
+                                file: fullPath
+                            })
+                            return `{{ ${key} }}`
+                        }
+                    }
                 }
                 catch (error) {
-                    locales[key][lang] = () => {
-                        throw error
-                    }
+                    failedCompileKeys.add(`${lang}\0${key}`)
+                    reportError(error, {
+                        key,
+                        lang,
+                        phase: 'compile',
+                        file: fullPath
+                    })
                 }
             }
             else {
-                locales[key][lang] = vars => render({
-                    ...compileOptions,
-                    vars,
-                    path: fullPath,
-                    key
-                })
+                if (!locales[key]) locales[key] = {}
+                locales[key][lang] = vars => {
+                    try {
+                        if (!existsSync(fullPath)) {
+                            reportError(createMissingError(key, lang), {
+                                key,
+                                lang,
+                                phase: 'missing',
+                                file: fullPath
+                            })
+                            return `{{ ${key} }}`
+                        }
+
+                        return render({
+                            ...compileOptions,
+                            vars: vars ?? {},
+                            path: fullPath,
+                            key
+                        })
+                    }
+                    catch (error) {
+                        reportError(error, {
+                            key,
+                            lang,
+                            phase: 'render',
+                            file: fullPath
+                        })
+                        return `{{ ${key} }}`
+                    }
+                }
             }
         }
     }
@@ -195,51 +296,62 @@ export const i18n = <C extends GrullyI18nContext>(
         key
     }: GetTextOptions) => {
         const dummyText = `{{ ${key} }}`
-        const renderFromDisk = (targetLang: string) => render({
-            ...compileOptions,
-            vars,
-            path: join(folder, targetLang, key.replaceAll(separator, path.sep)) + endFilename,
-            key
-        })
-        const renderCached = (targetLang: string) => {
-            const compileFunction = locales[key]?.[targetLang]
-            return compileFunction ? compileFunction(vars) : undefined
+        const getFilePath = (targetLang: string) => {
+            return join(folder, targetLang, key.replaceAll(separator, path.sep)) + endFilename
         }
-        const tryRender = (targetLang: string): string | undefined => {
-            return needCache
-                ? renderCached(targetLang)
-                : renderFromDisk(targetLang)
-        }
+        const renderFromDisk = (targetLang: string): string | undefined => {
+            const filePath = getFilePath(targetLang)
+            if (!existsSync(filePath)) return undefined
 
-        try {
+            return render({
+                ...compileOptions,
+                vars,
+                path: filePath,
+                key
+            })
+        }
+        const renderCached = (targetLang: string): string | null | undefined => {
+            const compileFunction = rawLocales[key]?.[targetLang]
+            if (compileFunction) return compileFunction(vars)
+            if (failedCompileKeys.has(`${targetLang}\0${key}`)) return null
+            return undefined
+        }
+        const attemptRender = (targetLang: string): string | null | undefined => {
             try {
-                const result = tryRender(lang)
-                if (result !== undefined) return result
+                return needCache
+                    ? renderCached(targetLang)
+                    : renderFromDisk(targetLang)
             }
-            catch (e) {
-                if (lang === defaultLocale) throw e
-
-                const fallback = tryRender(defaultLocale)
-                if (fallback !== undefined) return fallback
-                throw e
+            catch (error) {
+                reportError(error, {
+                    key,
+                    lang: targetLang,
+                    phase: 'render',
+                    file: getFilePath(targetLang)
+                })
+                return null
             }
-
-            if (lang !== defaultLocale) {
-                const fallback = tryRender(defaultLocale)
-                if (fallback !== undefined) return fallback
-            }
-
-            return dummyText
         }
-        catch (e) {
-            if (onError) {
-                onError(e, { key, lang })
-            }
-            else if (isDebug) {
-                console.error('[grully] ctx.t', e)
-            }
-            return dummyText
+
+        const primary = attemptRender(lang)
+        if (typeof primary === 'string') return primary
+
+        let fallback: string | null | undefined
+        if (lang !== defaultLocale) {
+            fallback = attemptRender(defaultLocale)
+            if (typeof fallback === 'string') return fallback
         }
+
+        if (primary === undefined && (lang === defaultLocale || fallback === undefined)) {
+            reportError(createMissingError(key, lang), {
+                key,
+                lang,
+                phase: 'missing',
+                file: getFilePath(lang)
+            })
+        }
+
+        return dummyText
     }
 
     const staticInfo: GrullyI18nLocalesInfo = {

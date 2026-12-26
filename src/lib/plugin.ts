@@ -159,11 +159,18 @@ export const i18n = <C extends GrullyI18nContext>(
             if (!locales[key]) locales[key] = {}
 
             if (needCache) {
-                locales[key][lang] = compile({
-                    ...compileOptions,
-                    path: fullPath,
-                    key
-                })
+                try {
+                    locales[key][lang] = compile({
+                        ...compileOptions,
+                        path: fullPath,
+                        key
+                    })
+                }
+                catch (error) {
+                    locales[key][lang] = () => {
+                        throw error
+                    }
+                }
             }
             else {
                 locales[key][lang] = vars => render({

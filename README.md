@@ -5,7 +5,8 @@ A file-based i18n plugin for [grammY](https://grammy.dev/) Telegram bots. Each t
 - **File-based locale layout.** Every language is a folder under `locales/`; every translation key is a file, and nested folders form keys such as `start/start`. The key separator is configurable and defaults to `/`.
 - **Pluggable renderer.** Official plugins cover Pug, Nunjucks, and RMU. A custom plugin only needs `extension`, `compile`, and `render`, plus an optional `init`.
 - **Optional precompilation cache.** `needCache` defaults to `true`. With `needCache: false`, templates render from disk on each call, which is useful while editing translations in development.
-- **Locale selection and fallback.** The middleware picks the first known locale from `ctx.session.languageCode`, then `ctx.from.language_code`, then `defaultLocale`. Missing keys or render failures fall back to `defaultLocale`, then to the `{{ key }}` placeholder.
+- **Locale selection and fallback.** The middleware picks the first known locale from `ctx.session.languageCode`, then `ctx.from.language_code`, then `defaultLocale`. Missing keys, compile errors, and render failures fall back to `defaultLocale`, then to the `{{ key }}` placeholder.
+- **Startup-safe cache.** A broken template does not stop the middleware from initializing in cache mode. Its compile error is kept and handled during `ctx.t()`/fallback when that key is used.
 - **Language switching and API helpers.** `ctx.i18n.setLanguage(lang)` updates the current context and session. `ctx.api.t()` and `bot.api.t()` render templates directly through grammY's `Api`.
 - **Explicit TypeScript flavors.** `GrullyI18nFlavor` types `ctx.t` and `ctx.i18n`; `GrullyI18nApiFlavor` types `ctx.api` and `bot.api`, following the `@grammyjs/files` pattern.
 

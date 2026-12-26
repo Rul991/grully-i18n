@@ -12,7 +12,7 @@
   "engines": {
     "node": ">=20.12"
   },
-  "version": "2.0.2",
+  "version": "2.0.3",
   "types": "dist/index.d.ts",
   "type": "module",
   "files": [
@@ -26,13 +26,13 @@
   ],
   "description": "Modular i18n plugin for grammy",
   "devDependencies": {
-    "@types/bun": "^1.4.5",
-    "@types/node": "^25.9.13",
+    "@types/bun": "^1.5.0",
+    "@types/node": "^26.6.12",
     "@types/pug": "^2.0.10",
     "bun-dts": "^0.1.70"
   },
   "peerDependencies": {
-    "grammy": "^1.42.0"
+    "grammy": "^1.48.1"
   },
   "scripts": {
     "build": "bun run src/lib/build.ts",
